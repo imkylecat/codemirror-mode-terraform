@@ -72,16 +72,15 @@ interface TerraformMode extends CodeMirror.Mode<State> {
     fold: string[];
 }
 
-const BLOCKS = new Set(
-    (
-        "action action_trigger assert backend check cloud connection content " +
-        "data dynamic ephemeral import lifecycle list locals mock_data " +
-        "mock_provider mock_resource module moved output override_data " +
-        "override_module override_resource plan_options postcondition " +
-        "precondition provider provider_meta provisioner removed " +
-        "required_providers resource run terraform validation variable variables"
-    ).split(" "),
-);
+function wordSets(lists: Record<string, string>) {
+    return new Map<string, ReadonlySet<string>>(
+        Object.entries(lists).map(([key, words]) => [
+            key,
+            new Set(words.split(" ")),
+        ]),
+    );
+}
+
 const TYPED_BLOCKS = new Set(
     (
         "action backend data ephemeral list mock_data mock_provider " +
@@ -121,54 +120,64 @@ const CONDITION = "condition error_message";
 const OVERRIDE = "target values override_during";
 const MOCK = "defaults override_during";
 const RESOURCE = "count depends_on dynamic for_each lifecycle provider";
-const MEMBERS = new Map(
-    Object.entries({
-        "":
-            "action check data ephemeral import locals module moved output " +
-            "provider removed resource run terraform variable",
-        action: "config count for_each provider",
-        action_trigger: "actions condition events",
-        assert: CONDITION,
-        check: "assert data",
-        connection: "host password port private_key timeout type user",
-        data: RESOURCE,
-        dynamic: "content for_each iterator labels",
-        ephemeral: RESOURCE,
-        import: "for_each id identity provider to",
-        lifecycle:
-            "action_trigger create_before_destroy destroy ignore_changes " +
-            "postcondition precondition prevent_destroy replace_triggered_by",
-        mock_data: MOCK,
-        mock_provider:
-            "alias mock_data mock_resource override_data override_during " +
-            "override_module override_resource source",
-        mock_resource: MOCK,
-        module: "count depends_on for_each providers source version",
-        moved: "from to",
-        output:
-            "depends_on deprecated description ephemeral precondition sensitive " +
-            "type value",
-        override_data: OVERRIDE,
-        override_module: "target outputs override_during",
-        override_resource: OVERRIDE,
-        plan_options: "mode refresh replace target",
-        postcondition: CONDITION,
-        precondition: CONDITION,
-        provider: "alias",
-        provisioner: "command connection on_failure when",
-        removed: "from lifecycle provisioner",
-        resource: `${RESOURCE} connection provisioner`,
-        run:
-            "assert command expect_failures module override_data override_module " +
-            "override_resource parallel plan_options providers state_key variables",
-        terraform:
-            "backend cloud provider_meta required_providers required_version",
-        validation: CONDITION,
-        variable:
-            "const default deprecated description ephemeral nullable sensitive " +
-            "type validation",
-    }),
-);
+const MEMBERS = wordSets({
+    "":
+        "action check data ephemeral import list locals mock_provider module " +
+        "moved output provider removed resource run terraform variable",
+    action: "config count for_each provider",
+    action_trigger: "actions condition events",
+    assert: CONDITION,
+    check: "assert data",
+    connection: "host password port private_key timeout type user",
+    data: RESOURCE,
+    dynamic: "content for_each iterator labels",
+    ephemeral: RESOURCE,
+    import: "for_each id identity provider to",
+    lifecycle:
+        "action_trigger create_before_destroy destroy ignore_changes " +
+        "postcondition precondition prevent_destroy replace_triggered_by",
+    mock_data: MOCK,
+    mock_provider:
+        "alias mock_data mock_resource override_data override_during " +
+        "override_module override_resource source",
+    mock_resource: MOCK,
+    module: "count depends_on for_each providers source version",
+    moved: "from to",
+    output:
+        "depends_on deprecated description ephemeral precondition sensitive " +
+        "type value",
+    override_data: OVERRIDE,
+    override_module: "target outputs override_during",
+    override_resource: OVERRIDE,
+    plan_options: "mode refresh replace target",
+    postcondition: CONDITION,
+    precondition: CONDITION,
+    provider: "alias",
+    provisioner: "command connection on_failure when",
+    removed: "from lifecycle provisioner",
+    resource: `${RESOURCE} connection provisioner`,
+    run:
+        "assert command expect_failures module override_data override_module " +
+        "override_resource parallel plan_options providers state_key variables",
+    terraform:
+        "backend cloud provider_meta required_providers required_version",
+    validation: CONDITION,
+    variable:
+        "const default deprecated description ephemeral nullable sensitive " +
+        "type validation",
+});
+// The words that Terraform allows as the value of an argument
+const VALUES = wordSets({
+    "action_trigger.events":
+        "after_create after_destroy after_update before_create before_destroy " +
+        "before_update",
+    "lifecycle.ignore_changes": "all",
+    "plan_options.mode": "normal refresh-only",
+    "provisioner.on_failure": "continue fail",
+    "provisioner.when": "create destroy",
+    "run.command": "apply plan",
+    override_during: "apply plan",
+});
 const LANGUAGES = new Map(
     Object.entries({
         bash: "shell",
@@ -186,9 +195,12 @@ const LANGUAGES = new Map(
     }),
 );
 const IDENTIFIER = /^[\p{ID_Start}_][\p{ID_Continue}-]*/u;
-const LABEL_AHEAD = /^\s*["{\p{ID_Start}_]/u;
+// What follows a word, after any space and comments
+const AHEAD =
+    /^(?:\s|\/\*.*?\*\/)*(::|=(?![=>])|:(?![=>])|\.(?!\.)|[("{\p{ID_Start}_])?/u;
 
 function nest(levels: readonly number[], depth: number): readonly number[] {
+    if (levels.at(-1) === depth) return levels;
     return [...levels.filter((level) => level < depth), depth];
 }
 
@@ -209,7 +221,10 @@ function pushContext(state: State, props: Partial<Context>): void {
 function popTemplate(state: State): void {
     let { context } = state;
     while (context.loop) context = context.prev!;
-    if (context.embeds) state.inner = null;
+    if (context.embeds) {
+        state.inner = null;
+        state.sniff = false;
+    }
     state.context = context.prev!;
 }
 
@@ -235,8 +250,9 @@ function embed(
 
 function startLine(state: State): void {
     if (state.context.role === "quote") popTemplate(state);
-    state.levels = nest(state.levels, state.context.depth);
-    if (/^(?:body|object)$/.test(state.context.role)) state.last = "\n";
+    const { role, depth } = state.context;
+    state.levels = nest(state.levels, depth);
+    if (role === "body" || role === "object") state.last = "\n";
     state.header = null;
 }
 
@@ -284,8 +300,12 @@ function tokenTemplate(
     if (embeds && state.inner) {
         // Hide the next template expression from the embedded mode
         const line = stream.string;
-        const length = line.slice(stream.pos).search(/(?:\$\$?|%%?)\{/);
-        if (length > 0) stream.string = line.slice(0, stream.pos + length);
+        for (const start of ["${", "%{"]) {
+            const end = stream.string.indexOf(start, stream.pos);
+            if (end < 0) continue;
+            const isEscape = line[end - 1] === start[0];
+            stream.string = line.slice(0, isEscape ? end - 1 : end);
+        }
         const style = state.inner.mode.token!(stream, state.inner.state);
         stream.string = line;
         return style;
@@ -305,35 +325,37 @@ function tokenLabel(state: State, label: string): Style {
     return isType ? "type" : "def";
 }
 
-function isTypeConstraint({ attribute, context }: State): boolean {
-    return attribute === "type" && /^(?:variable|output)$/.test(context.block);
+function valuesOf({ attribute, context }: State) {
+    return VALUES.get(`${context.block}.${attribute}`) ?? VALUES.get(attribute);
 }
 
 function tokenWord(stream: StringStream, state: State, word: string): Style {
     const { last, context, header } = state;
-    const isStatement =
-        context.role === "body" && (last === "\n" || last === "{");
-    const isItem = context.role === "object" && /^[\n{,]$/.test(last);
-
     if (header !== null) return tokenLabel(state, word);
 
     state.last = "value";
-    if (last === "." || last === "typeDot")
-        return last === "." ? "property" : "type";
+    if (last === ".") return "property";
+    if (last === "typeDot") return "type";
 
-    if (isStatement) {
-        if (stream.match(/^\s*=(?![=>])/, false)) {
+    const next = (stream.match(AHEAD, false) as RegExpMatchArray)[1];
+    const isItem = context.role === "object" && /^[\n{,]$/.test(last);
+
+    if (context.role === "body" && (last === "\n" || last === "{")) {
+        if (next === "=") {
             state.attribute = word;
             return context.block === "locals" ? "def" : "property";
         }
         state.header = word;
         state.labels = [];
         state.last = "header";
-        const isBlock = stream.match(LABEL_AHEAD, false);
-        if (BLOCKS.has(word) || (isBlock && !context.prev)) return "keyword";
+        const isBlock = next !== undefined && /["{\p{ID_Start}_]/u.test(next);
+        const isKnown =
+            word === "dynamic" || MEMBERS.get(context.block)?.has(word);
+        if (!context.prev ? isBlock || isKnown : isBlock && isKnown)
+            return "keyword";
         return isBlock ? "tag" : "variable";
     }
-    if (isItem && stream.match(/^\s*[=:](?![=>:])/, false)) return "property";
+    if (isItem && (next === "=" || next === ":")) return "property";
 
     if (last === "for") {
         state.context = { ...context, pending: [...context.pending, word] };
@@ -343,14 +365,14 @@ function tokenWord(stream: StringStream, state: State, word: string): Style {
     if (
         KEYWORDS.has(word) &&
         (last === "%{" ||
-            (word === "for" &&
-                (isItem || last === "[") &&
-                stream.match(/^\s+[\p{ID_Start}_]/u, false)) ||
+            (word === "for" && (isItem || last === "[")) ||
             (word === "in" && last === "forName") ||
-            (word === "if" && /^(?:value|\n)$/.test(last)))
+            (word === "if" && last === "value"))
     ) {
         if (word === "endfor" && context.prev?.loop)
             state.context = { ...context, prev: context.prev.prev };
+        // Unlike an object, a for expression can continue on any line
+        if (isItem) state.context = { ...context, role: "group" };
         state.last = word;
         return "keyword";
     }
@@ -363,21 +385,28 @@ function tokenWord(stream: StringStream, state: State, word: string): Style {
         declare(state, word);
         return "def";
     }
+    if (context.block === "lifecycle" && state.attribute === "ignore_changes")
+        return word === "all" ? "atom" : "property";
 
-    if (last === "::")
-        return stream.match(/^\s*::/, false) ? "type" : "builtin";
-    if (stream.match(/^\s*::/, false)) return "builtin";
+    if (last === "::") return next === "::" ? "type" : "builtin";
+    if (next === "::") return "builtin";
     if (context.vars.includes(word)) return "variable-2";
     if (ATOMS.has(word)) return "atom";
-    if (TYPES.has(word) && isTypeConstraint(state)) return "type";
-    // HCL has no user defined functions, so every call is a builtin
-    if (stream.match(/^\s*\(/, false)) return "builtin";
-    if (stream.match(/^\s*\.(?!\.)/, false)) {
+    if (next === ".") {
         if (!ROOTS.has(word)) return "type";
         if (TYPED_BLOCKS.has(word)) state.last = "typeRoot";
         return "builtin";
     }
-    return "variable";
+    if (TYPES.has(word)) return "type";
+    // HCL has no user defined functions, so every call is a builtin
+    if (next === "(") return "builtin";
+    return valuesOf(state)?.has(word) ? "atom" : "variable";
+}
+
+function tokenComment(stream: StringStream, state: State): Style {
+    state.comment = !stream.match(/^.*?\*\//);
+    if (state.comment) stream.skipToEnd();
+    return "comment";
 }
 
 function token(
@@ -391,18 +420,18 @@ function token(
 
     if (context.role === "quote" || context.role === "heredoc")
         return tokenTemplate(stream, state, config);
-    if (state.comment || stream.match("/*")) {
-        state.comment = !stream.match(/^.*?\*\//);
-        if (state.comment) stream.skipToEnd();
-        return "comment";
-    }
-    if (stream.eatSpace()) return null;
+    if (state.comment) return tokenComment(stream, state);
+    // Terraform does not allow other kinds of space
+    if (stream.match(/^[ \t\ufeff]+/)) return null;
 
+    const word = stream.match(IDENTIFIER);
+    if (word) return tokenWord(stream, state, word[0]);
+
+    if (stream.match("/*")) return tokenComment(stream, state);
     if (stream.match(/^(?:#|\/\/)/)) {
         stream.skipToEnd();
         return "comment";
     }
-
     if (header !== null) {
         const label = stream.match(/^"((?:[^"\\]|\\.)*)"?/);
         if (label) return tokenLabel(state, label[1] ?? "");
@@ -423,9 +452,6 @@ function token(
         }
         return "string";
     }
-
-    const word = stream.match(IDENTIFIER);
-    if (word) return tokenWord(stream, state, word[0]);
 
     if (
         stream.match(
@@ -462,24 +488,28 @@ function token(
             state.last = ch;
             return null;
 
-        case "{": {
-            const [label = header ?? ""] = state.labels;
+        case "{":
+            state.header = null;
+            state.last = ch;
+            if (header === null) {
+                pushContext(state, { role: "object", close: "}" });
+                return null;
+            }
+            const [label = header] = state.labels;
+            const isTyped = header === "dynamic" || TYPED_BLOCKS.has(header);
             pushContext(state, {
-                role: header === null ? "object" : "body",
+                role: "body",
                 close: "}",
-                block: header ?? context.block,
+                block: header,
                 kind:
-                    header === null || header === "content"
+                    header === "content"
                         ? context.kind
-                        : header === "dynamic" || TYPED_BLOCKS.has(header)
+                        : isTyped
                           ? label
                           : header,
             });
             if (header === "dynamic") declare(state, label);
-            state.header = null;
-            state.last = ch;
             return null;
-        }
 
         case "~":
             return context.role === "interpolation" && stream.peek() === "}"
@@ -625,11 +655,16 @@ function hint(cm: CodeMirror.Editor, options?: CodeMirror.ShowHintOptions) {
         return;
     } else if (context.role === "body" && (last === "\n" || last === "{")) {
         words = [
-            ...(MEMBERS.get(context.block)?.split(" ") ?? []),
+            ...(MEMBERS.get(context.block) ?? []),
             ...(names.get(`{${context.kind}`) ?? []),
         ];
-    } else if (isTypeConstraint(state)) {
+    } else if (
+        state.attribute === "type" &&
+        /^(?:variable|output)$/.test(context.block)
+    ) {
         words = TYPES;
+    } else if (valuesOf(state)) {
+        words = valuesOf(state)!;
     } else {
         words = [
             ...context.vars,
@@ -754,7 +789,7 @@ CodeMirror.registerHelper("fold", "heredoc", foldHeredoc);
 CodeMirror.registerHelper("hint", "terraform", hint);
 CodeMirror.registerHelper("hintWords", "terraform", [
     ...new Set([
-        ...BLOCKS,
+        ...[...MEMBERS.values()].flatMap((words) => [...words]),
         ...KEYWORDS,
         ...ATOMS,
         ...TYPES,

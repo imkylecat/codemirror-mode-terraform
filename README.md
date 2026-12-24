@@ -36,7 +36,7 @@ These are standard CodeMirror styles, so existing themes work. Each one becomes 
 | ------------ | -------------------------------------------------------------------------------- |
 | `keyword`    | Terraform and top level blocks, and `for`, `in`, `if`, ...                       |
 | `tag`        | Other nested blocks, such as `ingress`                                           |
-| `atom`       | `true`, `false`, `null`                                                          |
+| `atom`       | `true`, `false`, `null`, and set values such as `destroy` in `when = destroy`    |
 | `type`       | Type constraints, resource types and provider names                              |
 | `def`        | Block names, local values, `for` variables and `dynamic` iterators               |
 | `property`   | Arguments, object keys and attributes                                            |
