@@ -65,7 +65,6 @@ interface State {
 
 interface TerraformMode extends CodeMirror.Mode<State> {
     startState: (basecol?: number) => State;
-    copyState: (state: State) => State;
     innerMode: (state: State) => Inner | undefined;
     electricInput: RegExp;
     closeBrackets: { pairs: string; explode: string };
@@ -100,9 +99,6 @@ const ROOTS = new Set(
         "list local meta module node path resource run self source terraform var"
     ).split(" "),
 );
-const TYPED_ROOTS = new Set(
-    "action data ephemeral list resource source".split(" "),
-);
 const FUNCTIONS = (
     "abs abspath alltrue anytrue base64decode base64encode base64gzip " +
     "base64sha256 base64sha512 basename bcrypt can ceil chomp chunklist " +
@@ -124,7 +120,7 @@ const FUNCTIONS = (
 const CONDITION = "condition error_message";
 const OVERRIDE = "target values override_during";
 const MOCK = "defaults override_during";
-const RESOURCE = "count depends_on for_each provider lifecycle";
+const RESOURCE = "count depends_on dynamic for_each lifecycle provider";
 const MEMBERS = new Map(
     Object.entries({
         "":
@@ -161,7 +157,7 @@ const MEMBERS = new Map(
         provider: "alias",
         provisioner: "command connection on_failure when",
         removed: "from lifecycle provisioner",
-        resource: `${RESOURCE} connection dynamic provisioner`,
+        resource: `${RESOURCE} connection provisioner`,
         run:
             "assert command expect_failures module override_data override_module " +
             "override_resource parallel plan_options providers state_key variables",
@@ -176,6 +172,7 @@ const MEMBERS = new Map(
 const LANGUAGES = new Map(
     Object.entries({
         bash: "shell",
+        hcl: "terraform",
         html: "htmlmixed",
         ini: "properties",
         js: "javascript",
@@ -248,19 +245,20 @@ function tokenTemplate(
     state: State,
     config: CodeMirror.EditorConfiguration,
 ): string | null {
-    const { marker, embeds } = state.context;
+    const { role, marker, embeds } = state.context;
+    const isHeredoc = role === "heredoc";
 
     if (
-        marker
+        isHeredoc
             ? stream.sol() && stream.string.trim() === marker
             : stream.eat('"')
     ) {
-        if (marker) stream.skipToEnd();
+        if (isHeredoc) stream.skipToEnd();
         popTemplate(state);
         state.last = "value";
         return "string";
     }
-    if (!marker && stream.eat("\\")) {
+    if (!isHeredoc && stream.eat("\\")) {
         if (stream.match(/^(?:[nrt"\\]|u[\da-fA-F]{4}|U[\da-fA-F]{8})/))
             return "string-2";
         stream.next();
@@ -293,7 +291,7 @@ function tokenTemplate(
         return style;
     }
     stream.match(
-        marker
+        isHeredoc
             ? /^(?:[^$%]|\$(?!\$?\{)|%(?!%?\{))+/
             : /^(?:[^"\\$%]|\$(?!\$?\{)|%(?!%?\{))+/,
     );
@@ -376,7 +374,7 @@ function tokenWord(stream: StringStream, state: State, word: string): Style {
     if (stream.match(/^\s*\(/, false)) return "builtin";
     if (stream.match(/^\s*\.(?!\.)/, false)) {
         if (!ROOTS.has(word)) return "type";
-        if (TYPED_ROOTS.has(word)) state.last = "typeRoot";
+        if (TYPED_BLOCKS.has(word)) state.last = "typeRoot";
         return "builtin";
     }
     return "variable";
@@ -410,7 +408,7 @@ function token(
         if (label) return tokenLabel(state, label[1] ?? "");
     }
     if (stream.eat('"')) {
-        pushContext(state, { role: "quote", marker: null });
+        pushContext(state, { role: "quote" });
         return "string";
     }
     const heredoc = stream.match(/^<<-?([\p{ID_Start}_][\p{ID_Continue}-]*)/u);
@@ -503,13 +501,8 @@ function token(
             state.last = "value";
             if (opener.role !== "interpolation") return null;
             if (opener.pending.length) {
-                const { marker, embeds } = opener.prev;
-                pushContext(state, {
-                    role: opener.prev.role,
-                    marker,
-                    embeds,
-                    loop: true,
-                });
+                const { embeds } = opener.prev;
+                pushContext(state, { embeds, loop: true });
                 declare(state, ...opener.pending);
             }
             return "string-2";
@@ -524,8 +517,10 @@ function token(
             return null;
 
         case ":":
-            declare(state, ...context.pending);
-            state.context = { ...state.context, pending: [] };
+            if (context.role !== "interpolation") {
+                declare(state, ...context.pending);
+                state.context = { ...state.context, pending: [] };
+            }
             state.last = ch;
             return null;
 
@@ -555,6 +550,7 @@ function collectNames(
         for (const line of source.split("\n")) {
             const stream = new CodeMirror.StringStream(line);
             while (!stream.eol()) {
+                if (stream.sol()) startLine(state);
                 const { last, context } = state;
                 const style = mode.token!(stream, state);
                 const word = stream.current();
@@ -569,8 +565,7 @@ function collectNames(
                 )
                     add(`{${context.kind}`, word);
                 if (style === "def" && isStatement) add("local", word);
-                if (style === "def" && state.attribute === "iterator")
-                    add(word, "key", "value");
+                if (style === "def" && last === "=") add(word, "key", "value");
                 if (state.last !== "label" || !style) continue;
 
                 const { header, labels } = state;
@@ -595,17 +590,17 @@ function hint(cm: CodeMirror.Editor, options?: CodeMirror.ShowHintOptions) {
     const from = CodeMirror.Pos(line, ch - word.length);
     const before = cm.getTokenAt(from, true);
     const inner = CodeMirror.innerMode(cm.getMode(), before.state);
-    const state: State = { ...inner.state };
-    const { role } = state.context;
-    const label = text.match(/^\s*([\w-]+)\s+"[\w-]*$/)?.[1];
+    // The line can start in another mode, such as at the end of a heredoc
+    if (inner.mode.name !== "terraform") return;
 
-    if (state.comment) return;
+    const state: State = { ...inner.state };
     if (from.ch === 0) startLine(state);
+    const { last, context, header } = state;
+    const label = header !== null && text.match(/^\s*([\w-]+)\s+"[\w-]*$/)?.[1];
     if (
-        !label &&
-        (/^(?:comment|string)/.test(before.type ?? "") ||
-            role === "quote" ||
-            role === "heredoc")
+        state.comment ||
+        /^(?:quote|heredoc)$/.test(context.role) ||
+        (!label && /^(?:comment|string)$/.test(before.type ?? ""))
     )
         return;
 
@@ -613,7 +608,6 @@ function hint(cm: CodeMirror.Editor, options?: CodeMirror.ShowHintOptions) {
         ...(options?.sources ?? []),
         cm.getValue(),
     ]);
-    const { last, context, header } = state;
     let words: Iterable<string> = [];
 
     if (label) {
