@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>CodeMirror Mode Terraform Demo</title>
+        <link
+            rel="stylesheet"
+            href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.20/codemirror.min.css"
+        />
+        <style>
+            .CodeMirror {
+                height: auto;
+                border: 1px solid #ddd;
+            }
+        </style>
+    </head>
+    <body>
+        <textarea id="code" name="code">
+# Demo of the Terraform features that the mode understands.
+terraform {
+  required_version = "&gt;= 1.8"
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~&gt; 6.0"
+    }
+  }
+
+  backend "s3" {
+    bucket = "demo-state"
+    key    = "demo.tfstate"
+    region = "eu-west-1"
+  }
+}
+
+provider "aws" {
+  alias  = "west"
+  region = var.region
+}
+
+variable "region" {
+  type    = string
+  default = "us-west-2"
+
+  validation {
+    condition     = can(regex("^[a-z]+-[a-z]+-\\d$", var.region))
+    error_message = "\"${var.region}\" is not a region."
+  }
+}
+
+variable "services" {
+  description = "Services to run, by name."
+  type = map(object({
+    port    = number
+    public  = optional(bool, false)
+    origins = optional(list(string), ["10.0.0.0/8"])
+  }))
+}
+
+locals {
+  public = { for name, service in var.services : name =&gt; service if service.public }
+  ports  = toset([for service in values(var.services) : service.port])
+  size   = length(local.public) &gt; 2 ? "large" : "small"
+  limit  = 1.5e3 * 2 - 1
+
+  tags = merge(var.region == "us-west-2" ? { Home = true } : {}, {
+    "Managed By" = "terraform"
+    Workspace    = terraform.workspace
+  })
+}
+
+data "aws_ami" "ubuntu" {
+  most_recent = true
+  owners      = ["099720109477"]
+}
+
+/*
+  A security group with one ingress block for each port.
+*/
+resource "aws_security_group" "web" {
+  name = "web-${lower(local.size)}"
+
+  dynamic "ingress" {
+    for_each = local.ports
+
+    content {
+      from_port = ingress.value
+      to_port   = ingress.value
+      protocol  = "tcp"
+    }
+  }
+}
+
+resource "aws_instance" "web" {
+  for_each = local.public
+  provider = aws.west
+
+  ami                    = data.aws_ami.ubuntu.id
+  instance_type          = "t3.${local.size}"
+  vpc_security_group_ids = aws_security_group.web[*].id
+  tags                   = local.tags
+
+  user_data = &lt;&lt;-EOT
+    #!/bin/sh
+    echo "Starting ${each.key} on port ${each.value.port}"
+    %{~for origin in each.value.origins~}
+    allow ${origin} # $${not_a_template}
+    %{~endfor~}
+  EOT
+
+  lifecycle {
+    create_before_destroy = true
+    ignore_changes        = [tags["Workspace"]]
+  }
+}
+
+output "arns" {
+  value = [
+    for instance in aws_instance.web : provider::aws::arn_parse(instance.arn)
+  ]
+}
+</textarea>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.20/codemirror.min.js"></script>
+        <script>
+            window.require = () => CodeMirror;
+        </script>
+        <script src="./dist/index.js"></script>
+        <script>
+            CodeMirror.fromTextArea(document.getElementById("code"), {
+                lineNumbers: true,
+                mode: "terraform",
+                indentUnit: 2,
+            });
+        </script>
+    </body>
+</html>
