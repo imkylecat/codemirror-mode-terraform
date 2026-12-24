@@ -1,0 +1,40 @@
+{
+    "name": "codemirror-mode-terraform",
+    "version": "1.0.0",
+    "description": "Terraform syntax highlighting and indentation for CodeMirror 5",
+    "main": "dist/index.js",
+    "types": "index.d.ts",
+    "keywords": [
+        "terraform",
+        "hcl",
+        "codemirror",
+        "codemirror-mode"
+    ],
+    "scripts": {
+        "build": "bun build src/index.ts --outfile dist/index.js --format cjs --minify --external codemirror",
+        "format": "oxfmt"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/imkylecat/codemirror-mode-terraform.git"
+    },
+    "author": "imkylecat",
+    "license": "MIT",
+    "bugs": {
+        "url": "https://github.com/imkylecat/codemirror-mode-terraform/issues"
+    },
+    "homepage": "https://github.com/imkylecat/codemirror-mode-terraform#readme",
+    "files": [
+        "dist",
+        "index.d.ts"
+    ],
+    "peerDependencies": {
+        "codemirror": "^5.0.0"
+    },
+    "devDependencies": {
+        "@types/codemirror": "^5.60.18",
+        "codemirror": "^5.65.21",
+        "oxfmt": "^0.84.0",
+        "typescript": "^7.1.2"
+    }
+}
