@@ -1,9 +1,18 @@
-/// <reference path="../index.d.ts" />
 import CodeMirror, { type StringStream } from "codemirror";
 
 declare module "codemirror" {
     // Missing from @types/codemirror
     function copyState<T>(mode: Mode<T>, state: T): T;
+
+    interface ModeSpecOptions {
+        /** Read the document as a template file, optionally of another mode. */
+        template?: boolean | string | undefined;
+    }
+
+    interface ShowHintOptions {
+        /** Text of other files to complete names from. */
+        sources?: readonly string[] | undefined;
+    }
 }
 
 type Style =
