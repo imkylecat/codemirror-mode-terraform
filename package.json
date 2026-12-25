@@ -1,6 +1,6 @@
 {
     "name": "codemirror-mode-terraform",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "description": "Terraform syntax highlighting and indentation for CodeMirror 5",
     "main": "dist/index.js",
     "types": "index.d.ts",

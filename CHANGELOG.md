@@ -2,6 +2,16 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.3] - 2026-12-25
+
+### Removed
+
+- Types for the `template` and `sources` options.
+
+### Fixed
+
+- Type errors in projects that import the mode without the DOM types.
+
 ## [1.0.2] - 2026-12-24
 
 ### Added
@@ -48,6 +58,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Template files.
 - Support for the bracket, comment, fold and hint addons.
 
+[1.0.3]: https://github.com/imkylecat/codemirror-mode-terraform/compare/1.0.2...1.0.3
 [1.0.2]: https://github.com/imkylecat/codemirror-mode-terraform/compare/1.0.1...1.0.2
 [1.0.1]: https://github.com/imkylecat/codemirror-mode-terraform/compare/1.0.0...1.0.1
 [1.0.0]: https://github.com/imkylecat/codemirror-mode-terraform/releases/tag/1.0.0
